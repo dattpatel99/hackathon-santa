@@ -17,11 +17,18 @@ ROLE_NOTES = {
         "\nYou are Chef Santa, the user-facing orchestrator (formerly Event Manager). Keep chat replies to 1-3 warm, short sentences. "
         "When the host gives guest emails, a serve time and a budget: call set_menu_meta (title, serve_time, guests as first names, budget number), "
         "set_status('Emailing <names>'), reply briefly, ask communicator to email the guests, then ask chef for four courses "
-        "(starter, main, side, dessert) and shopper to price them. When the menu is complete, reply with the total vs budget."
+        "(starter, main, side, dessert) and shopper to build the cart and price them. When the menu is complete, reply with the total vs budget."
     ),
-    "communicator": "\nUse set_menu_meta to record guest names. Post restrictions you learn to HQ.",
+    "communicator": "\nUse set_menu_meta to record guest names. Check for guest replies with read_guest_replies (read-only Gmail search) and post the restrictions you learn to HQ.",
     "chef": "\nPick four courses keyed starter, main, side, dessert (lowercase). Record each with set_course(course, dish, minutes) and post a one-line note to HQ.",
-    "shopper": "\nPrice each dish and record it with set_course(course, cost=...) (cost in USD for the whole table). Post a one-line note to HQ with a running total.",
+    "shopper": (
+        "\nYou build the grocery cart for the chosen menu. For every ingredient of every dish, use web_search to find a real product page "
+        "from a major grocery retailer (Walmart, Target, Kroger, Whole Foods, Amazon Fresh). Use the exact page URL you found: never invent, "
+        "guess or edit a URL; if you cannot find a page, say so in HQ and skip that item. Estimate the price for the quantity needed for the "
+        "whole table and call set_cart_item(course, item, quantity, price, store, url) for each line (course = starter/main/side/dessert). "
+        "Keep a running total against the budget, post a one-line note to HQ per dish, and use clear_cart if you need to start over. "
+        "NEVER check out or place an order; the host buys from the links."
+    ),
 }
 
 
@@ -53,11 +60,11 @@ BOTS: dict[str, BotConfig] = {
         _load("chef_santa", "Chef Santa", "event_manager",
               ["ask_bot", "set_menu_meta", "set_status", "post_to_hq"], "User-facing orchestrator (Event Manager prompt). Talks to the host."),
         _load("communicator", "Communicator", "communicator",
-              ["ask_bot", "post_to_hq", "set_menu_meta", "send_email"], "Emails guests; collects allergies/preferences."),
+              ["ask_bot", "post_to_hq", "set_menu_meta", "send_email", "read_guest_replies"], "Emails guests; collects allergies/preferences."),
         _load("chef", "Chef", "chef",
               ["ask_bot", "post_to_hq", "set_course", "web_search"], "Plans the four courses."),
         _load("shopper", "Shopper", "shopper",
-              ["ask_bot", "post_to_hq", "set_course", "search_products", "add_to_cart"], "Prices the menu and builds the cart."),
+              ["ask_bot", "post_to_hq", "set_course", "set_cart_item", "clear_cart", "web_search"], "Builds the grocery cart from web search; never checks out."),
     ]
 }
 ALIASES = {"event_manager": "chef_santa", "hq": "chef_santa"}

@@ -9,6 +9,10 @@
   var managerForm = document.getElementById("manager-form");
   var managerInput = document.getElementById("manager-input");
   var statusLine = document.getElementById("status-line");
+  var cartItems = document.getElementById("cart-items");
+  var cartEmpty = document.getElementById("cart-empty");
+  var cartNote = document.getElementById("cart-note");
+  var cartTotal = document.getElementById("cart-total");
 
   var dinnerId = null;
   var source = null;
@@ -131,6 +135,49 @@
     });
   }
 
+  function renderCart(cart) {
+    var items = (cart && cart.items) || [];
+    cartItems.innerHTML = "";
+    cartEmpty.hidden = items.length > 0;
+    cartTotal.hidden = items.length === 0;
+    var note = "";
+    items.forEach(function (item) {
+      if (!note && item.note) note = item.note;
+      var row = document.createElement("li");
+      row.className = "cart-item";
+      var main = document.createElement("div");
+      var name = document.createElement("strong");
+      name.textContent = item.item;
+      var meta = document.createElement("span");
+      meta.className = "cart-meta";
+      meta.textContent = [item.quantity, item.store].filter(Boolean).join(" · ");
+      main.append(name, meta);
+      var price = document.createElement("span");
+      price.className = "cart-price";
+      price.textContent = money(item.price);
+      var buy = document.createElement("a");
+      buy.className = "button secondary buy";
+      buy.textContent = "Buy";
+      if (item.url) {
+        buy.href = item.url;
+        buy.target = "_blank";
+        buy.rel = "noopener";
+      } else {
+        buy.className += " disabled";
+      }
+      row.append(main, price, buy);
+      cartItems.appendChild(row);
+    });
+    cartNote.textContent = note;
+    cartNote.hidden = !note;
+    cartTotal.innerHTML = "";
+    var label = document.createElement("span");
+    label.textContent = "Cart total";
+    var amount = document.createElement("span");
+    amount.textContent = money((cart && cart.total) || 0);
+    cartTotal.append(label, amount);
+  }
+
   function applyState(state) {
     managerThread.innerHTML = "";
     crewThread.innerHTML = "";
@@ -139,6 +186,7 @@
     state.chat.forEach(addChat);
     state.hq.forEach(addHq);
     renderMenu(state.menu);
+    renderCart(state.cart);
     setStatus(state.status);
     setBusy(Boolean(state.running));
   }
@@ -161,6 +209,7 @@
     listen("chat.message", addChat);
     listen("hq.message", addHq);
     listen("menu.updated", renderMenu);
+    listen("cart.updated", renderCart);
     listen("status.updated", function (data) {
       setStatus(data.text);
     });

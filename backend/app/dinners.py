@@ -27,6 +27,7 @@ with _lock:
     CREATE TABLE IF NOT EXISTS hq (n INTEGER PRIMARY KEY AUTOINCREMENT, dinner_id TEXT, bot TEXT, bot_display TEXT, text TEXT, ts REAL);
     CREATE TABLE IF NOT EXISTS courses (dinner_id TEXT, course TEXT, dish TEXT, minutes INTEGER, cost REAL, PRIMARY KEY (dinner_id, course));
     CREATE TABLE IF NOT EXISTS events (n INTEGER PRIMARY KEY AUTOINCREMENT, dinner_id TEXT, type TEXT, data TEXT, ts REAL);
+    CREATE TABLE IF NOT EXISTS cart (n INTEGER PRIMARY KEY AUTOINCREMENT, dinner_id TEXT, course TEXT, item TEXT, quantity TEXT, price REAL, store TEXT, url TEXT, note TEXT);
     CREATE TABLE IF NOT EXISTS items (n INTEGER PRIMARY KEY AUTOINCREMENT, dinner_id TEXT, item TEXT);
     """)
     _db.commit()
@@ -126,7 +127,15 @@ def menu(did: str) -> dict:
     for c in COURSES:
         dish, mins, cost = cs.get(c, (None, None, None))
         courses.append({"course": c, "label": c.capitalize(), "dish": dish, "name": dish, "minutes": mins, "cost": cost})
-    total = round(sum(c["cost"] or 0 for c in courses), 2)
+    cart = cart_state(did)
+    by_course: dict[str, float] = {}
+    for it in cart["items"]:
+        by_course[it["course"]] = round(by_course.get(it["course"], 0) + it["price"], 2)
+    for c in courses:  # a course that has cart lines is priced from them
+        if c["course"] in by_course:
+            c["cost"] = by_course[c["course"]]
+    # budget math: cart total when the cart has items, else the course costs
+    total = cart["total"] if cart["items"] else round(sum(c["cost"] or 0 for c in courses), 2)
     budget = d[3]
     remaining = None if budget is None else round(budget - total, 2)
     hm = parse_clock(d[1]) if d[1] else None
@@ -136,6 +145,51 @@ def menu(did: str) -> dict:
             "total": total, "budget": budget, "remaining": remaining,
             "over_budget": remaining is not None and remaining < 0,
             "is_empty": not any(c["dish"] for c in courses)}
+
+
+CART_COURSES = COURSES + ["other"]
+
+
+def cart_state(did: str) -> dict:
+    rows = _q("SELECT n,course,item,quantity,price,store,url,note FROM cart WHERE dinner_id=? ORDER BY n", (did,))
+    items = [{"id": f"c{n}", "course": c, "item": i, "quantity": q, "price": p, "store": s, "url": u, "note": note}
+             for n, c, i, q, p, s, u, note in rows]
+    return {"items": items, "total": round(sum(i["price"] for i in items), 2)}
+
+
+def _emit_cart(did: str):
+    emit(did, "cart.updated", cart_state(did))
+    emit(did, "menu.updated", menu(did))  # totals/remaining follow the cart
+
+
+def set_cart_item(did: str, course: str, item: str, quantity, price, store=None, url=None, note=None) -> dict:
+    course = str(course).strip().lower()
+    if course not in CART_COURSES:
+        raise ValueError(f"course must be one of {CART_COURSES}")
+    if not str(item).strip():
+        raise ValueError("item is required")
+    if url is not None and not re.match(r"^https?://", str(url)):
+        raise ValueError("url must be the exact http(s) page URL you found; never invent one")
+    price = float(price)
+    if price < 0:
+        raise ValueError("price must be >= 0")
+    q = _q("SELECT n FROM cart WHERE dinner_id=? AND course=? AND lower(item)=lower(?)", (did, course, item))
+    if q:
+        _x("UPDATE cart SET quantity=?, price=?, store=?, url=?, note=? WHERE n=?", (str(quantity), price, store, url, note, q[0][0]))
+    else:
+        _x("INSERT INTO cart (dinner_id,course,item,quantity,price,store,url,note) VALUES (?,?,?,?,?,?,?,?)",
+           (did, course, str(item).strip(), str(quantity), price, store, url, note))
+    _emit_cart(did)
+    return cart_state(did)
+
+
+def clear_cart(did: str, course=None) -> dict:
+    if course:
+        _x("DELETE FROM cart WHERE dinner_id=? AND course=?", (did, str(course).strip().lower()))
+    else:
+        _x("DELETE FROM cart WHERE dinner_id=?", (did,))
+    _emit_cart(did)
+    return cart_state(did)
 
 
 def status(did: str) -> str:
@@ -185,6 +239,7 @@ def state(did: str) -> dict:
         "created": iso(d[0]),
         "status": status(did),
         "menu": menu(did),
+        "cart": cart_state(did),
         "chat": [{"id": f"m{n}", "role": r, "author": a, "text": t, "ts": iso(ts)}
                  for n, r, a, t, ts in _q("SELECT n,role,author,text,ts FROM chat WHERE dinner_id=? ORDER BY n", (did,))],
         "hq": [{"id": f"h{n}", "bot": b, "bot_display": bd, "text": t, "ts": iso(ts)}

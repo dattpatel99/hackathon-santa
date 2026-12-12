@@ -34,12 +34,19 @@ def test_legacy_session_no_key():
 def test_placeholder_connector_keys_are_not_configured():
     import asyncio
     from app import tools
-    from app.settings import settings
 
-    old = settings.instacart_api_key
-    settings.instacart_api_key = "mock-instacart-api-key"
+    old = settings.sendgrid_api_key
+    settings.sendgrid_api_key = "mock-sendgrid-api-key"
     try:
-        out = asyncio.run(tools.run_tool("add_to_cart", {"item": "rice"}, {}))
-        assert "placeholder key" in out and "INSTACART_API_KEY" in out
+        out = asyncio.run(tools.run_tool("send_email", {"to": "a@b.co", "subject": "s", "body": "b"}, {}))
+        assert "placeholder key" in out and "SENDGRID_API_KEY" in out
     finally:
-        settings.instacart_api_key = old
+        settings.sendgrid_api_key = old
+
+
+def test_instacart_and_stub_tools_are_gone():
+    names = {t["name"] for t in c.get("/tools").json()}
+    assert not ({"search_products", "add_to_cart"} & names)
+    assert {"set_cart_item", "clear_cart"} <= names
+    shopper = next(b for b in c.get("/bots").json() if b["id"] == "shopper")
+    assert {"web_search", "set_cart_item", "clear_cart"} <= set(shopper["tools"])

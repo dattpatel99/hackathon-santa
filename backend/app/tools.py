@@ -1,7 +1,9 @@
 """Tool registry. Each tool = Python function + JSON schema. Add a tool with @tool(...)."""
 from __future__ import annotations
 
+import base64
 import json
+import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -104,6 +106,25 @@ def set_status(ctx: dict, text: str):
     return {"ok": True}
 
 
+@tool("set_cart_item", "Add or update one grocery line in the shared cart (matched by course + item name). price = estimated USD for this whole line (quantity included). url must be the exact product page URL found by web search; never invent URLs. Never checks out.",
+      {"type": "object", "properties": {"course": {"type": "string", "enum": dinners.CART_COURSES, "description": "which dish the ingredient is for, or other"},
+                                        "item": {"type": "string"}, "quantity": {"type": "string", "description": "e.g. '2 cans (15 oz)'"},
+                                        "price": {"type": "number"}, "store": {"type": "string", "description": "retailer, e.g. Target"},
+                                        "url": {"type": "string"}, "note": {"type": "string"}},
+       "required": ["course", "item", "quantity", "price", "url"]})
+def set_cart_item(ctx: dict, course: str, item: str, quantity, price: float, store: str | None = None, url: str | None = None, note: str | None = None):
+    c = dinners.set_cart_item(_did(ctx), course, item, quantity, price, store, url, note)
+    m = dinners.menu(ctx["dinner_id"])
+    return {"ok": True, "cart_total": c["total"], "remaining": m["remaining"]}
+
+
+@tool("clear_cart", "Remove all cart lines (or only the lines for one course).",
+      {"type": "object", "properties": {"course": {"type": "string"}}})
+def clear_cart(ctx: dict, course: str | None = None):
+    c = dinners.clear_cart(_did(ctx), course)
+    return {"ok": True, "cart_total": c["total"]}
+
+
 # ---- inter-bot ----------------------------------------------------------------
 @tool("ask_bot", "Ask another Dinner Elf bot to do something or answer a question. bot ids: communicator, chef, shopper.",
       {"type": "object", "properties": {"bot_id": {"type": "string"}, "question": {"type": "string"}}, "required": ["bot_id", "question"]})
@@ -126,26 +147,81 @@ async def ask_bot(ctx: dict, bot_id: str, question: str):
 
 
 # ---- connector tools --------------------------------------------------------------
-@tool("send_email", "Send an email to a guest (SendGrid).",
+def _client() -> httpx.AsyncClient:  # one place to patch in tests
+    return httpx.AsyncClient(timeout=20)
+
+
+def _real(value: str | None) -> bool:
+    return bool(value) and not value.strip().lower().startswith("mock-")
+
+
+_gmail_cache: dict = {"token": None, "exp": 0.0}
+
+
+async def _gmail_token() -> str:
+    """Access token: refresh-token flow if GMAIL_REFRESH_TOKEN + GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET are all real,
+    else GMAIL_ACCESS_TOKEN. Placeholder (mock-...) values count as not configured."""
+    s = settings
+    if _real(s.gmail_refresh_token) and _real(s.google_client_id) and _real(s.google_client_secret):
+        if _gmail_cache["token"] and _gmail_cache["exp"] > time.time() + 60:
+            return _gmail_cache["token"]
+        async with _client() as c:
+            r = await c.post("https://oauth2.googleapis.com/token", data={
+                "grant_type": "refresh_token", "refresh_token": s.gmail_refresh_token,
+                "client_id": s.google_client_id, "client_secret": s.google_client_secret})
+        if r.status_code != 200:
+            raise RuntimeError(f"Google token refresh failed: HTTP {r.status_code} {r.text[:200]}")
+        d = r.json()
+        _gmail_cache.update(token=d["access_token"], exp=time.time() + int(d.get("expires_in", 3600)))
+        return d["access_token"]
+    if _real(s.gmail_access_token):
+        return s.gmail_access_token
+    if any(v and v.strip().lower().startswith("mock-") for v in (s.gmail_refresh_token, s.google_client_id, s.google_client_secret, s.gmail_access_token)):
+        raise ToolNotConfigured("placeholder key: Gmail credentials still hold mock values; fill in GMAIL_REFRESH_TOKEN + GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET (or GMAIL_ACCESS_TOKEN) in the 1Password Environment x4hvze4kflto5e535y6q5wg7uu")
+    raise ToolNotConfigured("not configured: set GMAIL_REFRESH_TOKEN + GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET (or GMAIL_ACCESS_TOKEN) in the 1Password Environment x4hvze4kflto5e535y6q5wg7uu")
+
+
+def _body_text(payload: dict) -> str:
+    """First text/plain part of a Gmail message payload (base64url), else empty."""
+    data = (payload.get("body") or {}).get("data")
+    if data and payload.get("mimeType", "").startswith("text/plain"):
+        return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
+    for part in payload.get("parts") or []:
+        t = _body_text(part)
+        if t:
+            return t
+    return ""
+
+
+@tool("read_guest_replies", "Read-only: search the host's Gmail for guest replies (e.g. 'newer_than:7d subject:dinner') and return sender, subject, date and plain-text body of the newest matches.",
+      {"type": "object", "properties": {"query": {"type": "string", "description": "Gmail search query"}, "max_results": {"type": "integer"}}, "required": ["query"]})
+async def read_guest_replies(ctx: dict, query: str, max_results: int = 5):
+    token = await _gmail_token()  # scope needed: gmail.readonly
+    headers = {"Authorization": f"Bearer {token}"}
+    base = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
+    out = []
+    async with _client() as c:
+        r = await c.get(base, params={"q": query, "maxResults": max(1, min(int(max_results), 10))}, headers=headers)
+        if r.status_code != 200:
+            return {"error": f"Gmail HTTP {r.status_code}: {r.text[:200]}"}
+        for m in r.json().get("messages", []):
+            g = await c.get(f"{base}/{m['id']}", params={"format": "full"}, headers=headers)
+            if g.status_code != 200:
+                continue
+            msg = g.json()
+            h = {x["name"].lower(): x["value"] for x in msg.get("payload", {}).get("headers", [])}
+            out.append({"id": msg["id"], "thread_id": msg.get("threadId"), "from": h.get("from"), "subject": h.get("subject"),
+                        "date": h.get("date"), "body": (_body_text(msg.get("payload", {})) or msg.get("snippet", ""))[:2000]})
+    return {"messages": out}
+
+
+@tool("send_email", "Send an email to a guest (SendGrid). The from-address is SENDGRID_FROM_EMAIL.",
       {"type": "object", "properties": {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}, "required": ["to", "subject", "body"]})
 async def send_email(ctx: dict, to: str, subject: str, body: str):
     key = _require(settings.sendgrid_api_key, "SENDGRID_API_KEY")
-    async with httpx.AsyncClient(timeout=20) as c:  # TODO: verified sender address
+    sender = _require(settings.sendgrid_from_email, "SENDGRID_FROM_EMAIL")
+    async with _client() as c:
         r = await c.post("https://api.sendgrid.com/v3/mail/send", headers={"Authorization": f"Bearer {key}"},
-                         json={"personalizations": [{"to": [{"email": to}]}], "from": {"email": "elf@example.com"},
+                         json={"personalizations": [{"to": [{"email": to}]}], "from": {"email": sender},
                                "subject": subject, "content": [{"type": "text/plain", "value": body}]})
         return {"status": r.status_code}
-
-
-@tool("search_products", "Search grocery products for an ingredient.",
-      {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]})
-def search_products(ctx: dict, query: str):
-    _require(settings.search_products_api_key, "SEARCH_PRODUCTS_API_KEY")
-    raise NotImplementedError("STUB: wire to a real product search API (Instacart Developer Platform suggested)")
-
-
-@tool("add_to_cart", "Add an item to the shopping cart (never checks out).",
-      {"type": "object", "properties": {"item": {"type": "string"}, "quantity": {"type": "number"}}, "required": ["item"]})
-def add_to_cart(ctx: dict, item: str, quantity: float = 1):
-    _require(settings.instacart_api_key, "INSTACART_API_KEY")
-    raise NotImplementedError("STUB: wire to Instacart products_link in app/tools.py")

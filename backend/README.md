@@ -19,7 +19,7 @@ python3 -m http.server 4173      # open http://localhost:4173
 ```
 Frontend -> backend URL: `window.SLEIGH_API_BASE` in `js/config.js` (default `http://localhost:8000`), or `?api=http://host:port` in the page URL. `?new` starts a fresh dinner (the dinner id is kept in localStorage).
 
-Env: XAI_API_KEY and the connector keys GMAIL_ACCESS_TOKEN, SENDGRID_API_KEY, SEARCH_PRODUCTS_API_KEY, INSTACART_API_KEY come from the 1Password Environment x4hvze4kflto5e535y6q5wg7uu as plain env-var names. Non-secret config lives in the committed .env.example: XAI_MODEL (default grok-4.7), XAI_BASE_URL, DB_PATH, CORS_ORIGINS (default http://localhost:4173,http://127.0.0.1:4173,http://localhost:5173,http://localhost:3000), MOCK_LLM, MOCK_DELAY (seconds between scripted steps, default 0.6). Only XAI_API_KEY is required to chat. Connector keys that are missing or still hold a placeholder (mock-...) make the tool return a "not configured" / "placeholder key" message to the bot instead of calling the service. .env.op (with op:// vault references) is kept only as a fallback.
+Env: XAI_API_KEY and the connector keys (SENDGRID_API_KEY, SENDGRID_FROM_EMAIL for send_email; GMAIL_REFRESH_TOKEN + GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET, or a short-lived GMAIL_ACCESS_TOKEN, for Gmail) come from the 1Password Environment x4hvze4kflto5e535y6q5wg7uu as plain env-var names. Non-secret config lives in the committed .env.example: XAI_MODEL (default grok-4.7), XAI_BASE_URL, DB_PATH, CORS_ORIGINS (default http://localhost:4173,http://127.0.0.1:4173,http://localhost:5173,http://localhost:3000), MOCK_LLM, MOCK_DELAY (seconds between scripted steps, default 0.6). Only XAI_API_KEY is required to chat. Gmail: if the refresh token, client id and client secret are all set, the backend refreshes the access token itself (POST https://oauth2.googleapis.com/token, grant_type=refresh_token, cached until it expires); otherwise it uses GMAIL_ACCESS_TOKEN. read_guest_replies is read-only (scope gmail.readonly). Connector keys that are missing or still hold a placeholder (mock-...) make the tool return a "not configured" / "placeholder key" message to the bot instead of calling the service. .env.op (with op:// vault references) is kept only as a fallback.
 
 ## Frontend flow (what js/app.js does)
 1. `POST /dinners` (or `GET /dinners/{id}` for the id saved in localStorage) -> render everything. Note `last_event_id`.
@@ -58,6 +58,7 @@ Fresh dinner (defaults match the old frontend: Holiday dinner, 6:30 PM, $85 tabl
     {"id": "h2", "bot": "chef", "bot_display": "Chef", "text": "No guest list yet. ...", "ts": "2026-12-12T22:32:02Z"},
     {"id": "h3", "bot": "shopper", "bot_display": "Shopper", "text": "I'll build the cart when ...", "ts": "2026-12-12T22:32:02Z"}
   ],
+  "cart": {"items": [], "total": 0.0},
   "last_event_id": 4
 }
 ```
@@ -103,18 +104,38 @@ data: {"id": "h4", "bot": "chef", "bot_display": "Chef", "text": "Main: ...", "t
 | `chat.message` | `{"id":"m2","role":"user\|assistant","author":"You\|Chef Santa","text":"...","ts":"..."}` | complete message (user messages too); replaces the live bubble; dedupe by `id` |
 | `hq.message` | `{"id":"h4","bot":"chef","bot_display":"Chef","text":"...","ts":"..."}` | append to the HQ feed |
 | `menu.updated` | the full `menu` object | replace the whole menu card |
+| `cart.updated` | the full `cart` object (see Cart below) | replace the whole cart panel; a `menu.updated` follows because totals follow the cart |
 | `status.updated` | `{"text": "Menu set for 2 guests"}` | status pill. Texts: `Waiting on the wish list`, `Emailing A, B`, `Menu set for N guests` |
 | `error` | `{"error": "NoApiKey: ..."}` | run failed; `done` still follows |
 | `done` | `{}` | the turn is finished; unlock the input |
 
+## Cart
+The Shopper builds a grocery cart for the chosen menu using xAI web search and the tool `set_cart_item(course, item, quantity, price, store, url[, note])`. It never checks out; the host buys from the links.
+
+`GET /dinners/{id}` returns it as `cart`, and the SSE event `cart.updated` carries the same object after every change:
+```json
+{
+  "items": [
+    {"id": "c1", "course": "starter", "item": "Fennel bulbs", "quantity": "2 bulbs", "price": 2.98,
+     "store": "Walmart", "url": "https://www.walmart.com/search?q=fennel",
+     "note": "Example price (mock mode). The link opens a retailer search page, not a verified product page."}
+  ],
+  "total": 2.98
+}
+```
+- `price` is the estimated USD for that whole line (quantity included). `course` is `starter|main|side|dessert|other`. `store`, `url` and `note` may be null. `set_cart_item` updates in place when the course and item name already exist. `url` must be an http(s) URL.
+- Budget math: `menu.total` is the cart total when the cart has items, otherwise the sum of course costs; `remaining` = `budget` - `total`. A course that has cart lines gets its `cost` from them. Every cart change also emits `menu.updated`.
+- Mock mode (`MOCK_LLM=1`): 10 lines from Target and Walmart using retailer search URLs with example prices that add up to the scripted $20.44; each line carries `note` saying so.
+
 ## Bots and tools
 Bots (`GET /bots`): `chef_santa` (old Event Manager; aliases `event_manager`, `hq`), `communicator`, `chef`, `shopper`. Prompts are the real Grok Bot prompts (`bots/prompts/*.json`) plus a short backend note.
-Tools (`GET /tools`): `post_to_hq(text)` (auto-tags the caller), `set_course(course, dish?, minutes?, cost?)` (merges fields; sets status "Menu set for N guests" when all four dishes and guests exist), `set_menu_meta(title?, serve_time?, guests?, budget?)` (serve_time accepts "18:30", "6:30 PM", "7pm"), `set_status(text)`, `ask_bot(bot_id, question)` (a bot-to-bot ask posts "Asking X: ..." to HQ; if the callee did not post to HQ itself, its answer is posted as that bot), `send_email`, `search_products`, `add_to_cart`, plus xAI server-side `web_search` for Chef. The backend computes `total`, `remaining`, `over_budget`.
+Tools (`GET /tools`): `post_to_hq(text)` (auto-tags the caller), `set_course(course, dish?, minutes?, cost?)` (merges fields; sets status "Menu set for N guests" when all four dishes and guests exist), `set_menu_meta(title?, serve_time?, guests?, budget?)` (serve_time accepts "18:30", "6:30 PM", "7pm"), `set_status(text)`, `ask_bot(bot_id, question)` (a bot-to-bot ask posts "Asking X: ..." to HQ; if the callee did not post to HQ itself, its answer is posted as that bot), `set_cart_item`, `clear_cart` (Shopper), `read_guest_replies(query, max_results?)` (Communicator; Gmail messages.list/get, read-only), `send_email` (from-address = SENDGRID_FROM_EMAIL), plus the xAI built-in `{"type":"web_search"}` server tool for Chef and Shopper. The backend computes `total`, `remaining`, `over_budget`.
 
 ## Legacy generic sessions
 `POST /sessions {"bot_id"}`, `GET /sessions/{id}`, `POST /sessions/{id}/messages[?stream=true]` chat with any single bot (no dinner state).
 
 ## Status / stubs
 - Real-model path is written against the xAI Responses API docs and tested with a fake client only, **not against live xAI**. If streaming event names differ, fix `app/agent.py`.
-- `search_products` / `add_to_cart` are stubs (Instacart Developer Platform suggested). `send_email` is a real SendGrid call with a placeholder from-address. Gmail OAuth is not implemented, so the Communicator cannot read real guest replies yet (mock mode simulates them: every guest "wrote back with no restrictions", dishes are scripted).
+- Gmail: read_guest_replies is only tested against a mocked Gmail API (no live Google credentials here). Sending is SendGrid only; nothing sends through Gmail.
+- Instacart was dropped (its developer key access is approval-based); the cart comes from Grok web search instead. Real-run cart URLs and prices are whatever the model found, so they are only as good as the search: the Shopper prompt forbids inventing URLs, but the backend can only require an http(s) URL, not prove the page exists. Mock-mode cart links are retailer search pages with example prices. `send_email` is a real SendGrid call with a placeholder from-address. In mock mode guest replies are simulated (every guest "wrote back with no restrictions", dishes are scripted).
 - No auth; single-user.

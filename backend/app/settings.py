@@ -18,9 +18,11 @@ class Settings(BaseSettings):
 
     # connector keys (all optional; tools return a "not configured" error if missing)
     gmail_access_token: str | None = None
+    gmail_refresh_token: str | None = None
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+    sendgrid_from_email: str | None = None
     sendgrid_api_key: str | None = None
-    search_products_api_key: str | None = None
-    instacart_api_key: str | None = None
 
 
 settings = Settings()

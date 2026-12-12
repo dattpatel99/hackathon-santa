@@ -72,7 +72,32 @@ def snapshot(page) -> dict:
       guests: document.getElementById('menu-guests').textContent,
       foot: document.getElementById('menu-foot').textContent,
       status: document.getElementById('status-line').textContent,
+      cart: {
+        empty: !document.getElementById('cart-empty').hidden,
+        emptyText: document.getElementById('cart-empty').textContent,
+        items: [...document.querySelectorAll('#cart-items li')].map(li => {
+          const a = li.querySelector('a');
+          return {name: li.querySelector('strong')?.textContent, meta: li.querySelector('.cart-meta')?.textContent,
+                  price: li.querySelector('.cart-price')?.textContent, text: a?.textContent, href: a?.getAttribute('href'),
+                  target: a?.getAttribute('target'), rel: a?.getAttribute('rel')};
+        }),
+        total: document.getElementById('cart-total').hidden ? null : document.getElementById('cart-total').textContent,
+        note: document.getElementById('cart-note').hidden ? null : document.getElementById('cart-note').textContent,
+      },
     })""")
+
+
+def check_cart(label: str, s: dict):
+    cart = s["cart"]
+    items = cart["items"]
+    check(f"{label}: cart renders items (name, qty/store, price)", len(items) == 10 and all(i["name"] and i["meta"] and i["price"] for i in items),
+          f"{len(items)} items, first: {items[0] if items else None}")
+    check(f"{label}: every Buy link has an http(s) href, target=_blank, rel=noopener",
+          bool(items) and all(i["text"] == "Buy" and (i["href"] or "").startswith("http") and i["target"] == "_blank" and "noopener" in (i["rel"] or "") for i in items),
+          ", ".join((i["href"] or "none") for i in items[:3]) + " ...")
+    check(f"{label}: cart total shows $20.44", cart["total"] is not None and "$20.44" in cart["total"], repr(cart["total"]))
+    check(f"{label}: cart empty message is hidden", cart["empty"] is False)
+    check(f"{label}: mock example-price note is shown", bool(cart["note"]) and "Example price" in cart["note"], repr(cart["note"]))
 
 
 def check_final(label: str, s: dict):
@@ -129,6 +154,7 @@ def main() -> int:
             before = snapshot(page)
             page.screenshot(path=str(shots / "before.png"), full_page=True)
             check("before: menu is blank", before["title"] == "The menu is blank", repr(before["title"]))
+            check("before: cart shows 'Shopper is waiting on the menu.'", before["cart"]["empty"] and before["cart"]["emptyText"] == "Shopper is waiting on the menu." and not before["cart"]["items"])
 
             page.fill("#manager-input", "akshaj@gmail.com, datt@gmail.com")
             page.click("#manager-form button[type=submit]")
@@ -138,6 +164,8 @@ def main() -> int:
             after = snapshot(page)
             page.screenshot(path=str(shots / "after.png"), full_page=True)
             check_final("after", after)
+            check_cart("after", after)
+            page.screenshot(path=str(shots / "cart.png"), full_page=True)
             dinner_id = page.evaluate("localStorage.getItem('sleigh.dinnerId')")
             check("page stores the dinner id", bool(dinner_id), str(dinner_id))
 
@@ -147,10 +175,11 @@ def main() -> int:
             reloaded = snapshot(page)
             page.screenshot(path=str(shots / "reloaded.png"), full_page=True)
             check("reload: same dinner id", page.evaluate("localStorage.getItem('sleigh.dinnerId')") == dinner_id)
-            for key in ("chat", "hq", "courses", "foot", "status", "title", "when", "guests"):
+            for key in ("chat", "hq", "courses", "foot", "status", "title", "when", "guests", "cart"):
                 check(f"reload: {key} rebuilt identically", reloaded[key] == after[key],
                       "" if reloaded[key] == after[key] else f"{reloaded[key]!r} != {after[key]!r}")
             check_final("reload", reloaded)
+            check_cart("reload", reloaded)
             print("all console messages:", console_all)
             print("failed requests (network, e.g. SSE closed on reload):", net_failed)
             check("no console errors", not errors, "; ".join(errors[:5]))

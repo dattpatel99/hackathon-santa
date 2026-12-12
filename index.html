@@ -68,6 +68,7 @@
           </article>
         </section>
 
+        <div class="side-stack">
         <section class="panel chat-panel crew-panel" aria-label="Crew conversation">
           <header class="panel-head">
             <span class="avatar crew" aria-hidden="true">HQ</span>
@@ -78,6 +79,21 @@
           </header>
           <ol class="thread" id="crew-thread" aria-live="polite"></ol>
         </section>
+
+        <section class="panel cart-panel" aria-label="Shopping cart">
+          <header class="panel-head">
+            <span class="avatar cart" aria-hidden="true">🛒</span>
+            <div>
+              <h2>Cart</h2>
+              <p>Shopper's picks. You check out.</p>
+            </div>
+          </header>
+          <p class="cart-empty" id="cart-empty">Shopper is waiting on the menu.</p>
+          <ol class="cart-items" id="cart-items"></ol>
+          <p class="cart-note" id="cart-note" hidden></p>
+          <p class="cart-total" id="cart-total" hidden></p>
+        </section>
+        </div>
       </main>
     </div>
 

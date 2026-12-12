@@ -2,6 +2,7 @@
 Guests/time/budget are parsed from the user's message the way the frontend does; dishes are scripted."""
 import asyncio
 import re
+from urllib.parse import quote_plus
 
 from . import dinners
 from .settings import settings
@@ -16,6 +17,21 @@ SCRIPT = [  # course, dish, minutes, cost, chef line, shopper line
     ("dessert", "Olive oil citrus cake", 55, 4.27, "Dessert: Olive oil citrus cake. It stays clear of every restriction in the inbox.",
      "Olive oil citrus cake is about $4.27. I am keeping a running total."),
 ]
+MOCK_NOTE = "Example price (mock mode). The link opens a retailer search page, not a verified product page."
+CART = {  # course -> (item, quantity, price, store, search term); line prices sum to each course's scripted cost
+    "starter": [("Fennel bulbs", "2 bulbs", 2.98, "Walmart", "fennel"), ("Navel oranges", "3 lb bag", 1.64, "Target", "navel oranges")],
+    "main": [("Canned chickpeas (15 oz)", "2 cans", 2.18, "Target", "chickpeas"), ("Crushed tomatoes (28 oz)", "1 can", 2.49, "Walmart", "crushed tomatoes"),
+             ("Yellow onions", "2 onions", 1.34, "Target", "yellow onions"), ("Garlic", "1 head", 1.20, "Walmart", "garlic")],
+    "side": [("Long-grain rice (2 lb)", "1 bag", 2.12, "Walmart", "long grain rice"), ("Dried cranberries (5 oz)", "1 bag", 2.22, "Target", "dried cranberries")],
+    "dessert": [("Extra-virgin olive oil (8.5 oz)", "1 bottle", 2.99, "Walmart", "olive oil"), ("Lemons", "3 lemons", 1.28, "Target", "lemons")],
+}
+
+
+def search_url(store: str, term: str) -> str:
+    q = quote_plus(term)
+    return f"https://www.walmart.com/search?q={q}" if store == "Walmart" else f"https://www.target.com/s?searchTerm={q}"
+
+
 STOP = set("please invite email emails budget of is at around serve serving dinner for the table wish wishing coming guest guests people and a an to my our with on in pm am dollars holiday christmas feast supper family new year years send these this".split())
 BUDGET_RE = r"\$\s*(\d+(?:\.\d{1,2})?)|\bbudget\s*(?:of|is|:)?\s*\$?\s*(\d+(?:\.\d{1,2})?)|\b(\d+(?:\.\d{1,2})?)\s*dollars\b"
 TIME_RE = r"\b(\d{1,2}:\d{2}\s*(?:am|pm)?|\d{1,2}\s*(?:am|pm))\b"
@@ -94,12 +110,15 @@ async def run(did: str, user_text: str):
         dinners.set_course(did, course, dish=dish, minutes=minutes)
         await _pause(0.7)
         dinners.post_hq(did, "shopper", shop_line)
+        for item, qty, price, store, term in CART[course]:
+            dinners.set_cart_item(did, course, item, qty, price, store, search_url(store, term), MOCK_NOTE)
         dinners.set_course(did, course, cost=cost)
         await _pause(0.7)
     mm = dinners.menu(did)
     over = mm["over_budget"]
     dinners.post_hq(did, "shopper", f"The list lands at {money(mm['total'])}, which is over the {money(mm['budget'])} budget." if over
                     else f"The list lands at {money(mm['total'])}. {money(mm['remaining'])} is still free.")
+    dinners.post_hq(did, "shopper", "Cart is ready. In mock mode the links are retailer search pages with example prices; real runs use product pages found by web search.")
     dishes = ", ".join(c["dish"] for c in mm["courses"])
     await _stream_chat(did, f"The menu is up. {dishes}. " + ("Shopper says we are over budget." if over else f"Shopper kept it to {money(mm['total'])}."))
     dinners.set_status(did, f"Menu set for {len(guests)} guests")
