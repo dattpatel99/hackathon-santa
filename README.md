@@ -16,7 +16,7 @@ The page now talks to a Python backend (FastAPI + xAI Grok) in [backend/](backen
 ```bash
 cd backend && python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt
 MOCK_LLM=1 uvicorn app.main:app --port 8000                              # scripted demo, no key
-op run --env-file=.env.op -- uvicorn app.main:app --port 8000           # real Grok, keys from 1Password vault santa-hackathon
+op run --environment x4hvze4kflto5e535y6q5wg7uu --env-file=.env.example -- uvicorn app.main:app --port 8000   # real Grok, keys from the 1Password Environment
 ```
 
 The frontend uses `http://localhost:8000` by default; change it in `js/config.js` or open the page with `?api=http://host:port`.

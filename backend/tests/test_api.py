@@ -29,3 +29,17 @@ def test_legacy_session_no_key():
         assert c.post("/sessions", json={"bot_id": "nope"}).status_code == 404
     finally:
         settings.mock_llm = True
+
+
+def test_placeholder_connector_keys_are_not_configured():
+    import asyncio
+    from app import tools
+    from app.settings import settings
+
+    old = settings.instacart_api_key
+    settings.instacart_api_key = "mock-instacart-api-key"
+    try:
+        out = asyncio.run(tools.run_tool("add_to_cart", {"item": "rice"}, {}))
+        assert "placeholder key" in out and "INSTACART_API_KEY" in out
+    finally:
+        settings.instacart_api_key = old

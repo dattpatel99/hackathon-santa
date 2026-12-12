@@ -40,7 +40,9 @@ def tool(name: str, description: str, parameters: dict):
 
 def _require(value: str | None, env: str):
     if not value:
-        raise ToolNotConfigured(f"not configured: set {env} (see .env.op / 1Password vault santa-hackathon)")
+        raise ToolNotConfigured(f"not configured: set {env} in the 1Password Environment x4hvze4kflto5e535y6q5wg7uu")
+    if value.strip().lower().startswith("mock-"):
+        raise ToolNotConfigured(f"placeholder key: {env} still holds a mock value; fill in the real key in the 1Password Environment x4hvze4kflto5e535y6q5wg7uu")
     return value
 
 

@@ -10,15 +10,16 @@ cd backend
 python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt
 # No key needed: scripted demo run
 MOCK_LLM=1 uvicorn app.main:app --reload --port 8000
-# Real Grok, secrets from 1Password vault/environment "santa-hackathon":
-op run --env-file=.env.op -- uvicorn app.main:app --reload --port 8000
+# Real Grok, secrets from the 1Password Environment x4hvze4kflto5e535y6q5wg7uu (plain env vars):
+op run --environment x4hvze4kflto5e535y6q5wg7uu --env-file=.env.example -- uvicorn app.main:app --port 8000
+# Fallback (vault secret references): op run --env-file=.env.op --env-file=.env.example -- uvicorn app.main:app --port 8000
 pytest -q          # tests force mock mode, no network
 # frontend (repo root, other terminal):
 python3 -m http.server 4173      # open http://localhost:4173
 ```
 Frontend -> backend URL: `window.SLEIGH_API_BASE` in `js/config.js` (default `http://localhost:8000`), or `?api=http://host:port` in the page URL. `?new` starts a fresh dinner (the dinner id is kept in localStorage).
 
-Env: `XAI_API_KEY` (1Password `op://santa-hackathon/xai/api_key`), `XAI_MODEL` (default `grok-4.7`), `MOCK_LLM=1`, `MOCK_DELAY` (seconds between scripted steps, default 0.6), `DB_PATH`, `CORS_ORIGINS` (default `http://localhost:4173,http://127.0.0.1:4173,http://localhost:5173,http://localhost:3000`). `.env.op` holds only `op://` references. 1Password items in `santa-hackathon`: `xai` (`api_key`), `gmail`, `sendgrid`, `product-search`, `instacart`. Only `xai/api_key` is required to chat.
+Env: XAI_API_KEY and the connector keys GMAIL_ACCESS_TOKEN, SENDGRID_API_KEY, SEARCH_PRODUCTS_API_KEY, INSTACART_API_KEY come from the 1Password Environment x4hvze4kflto5e535y6q5wg7uu as plain env-var names. Non-secret config lives in the committed .env.example: XAI_MODEL (default grok-4.7), XAI_BASE_URL, DB_PATH, CORS_ORIGINS (default http://localhost:4173,http://127.0.0.1:4173,http://localhost:5173,http://localhost:3000), MOCK_LLM, MOCK_DELAY (seconds between scripted steps, default 0.6). Only XAI_API_KEY is required to chat. Connector keys that are missing or still hold a placeholder (mock-...) make the tool return a "not configured" / "placeholder key" message to the bot instead of calling the service. .env.op (with op:// vault references) is kept only as a fallback.
 
 ## Frontend flow (what js/app.js does)
 1. `POST /dinners` (or `GET /dinners/{id}` for the id saved in localStorage) -> render everything. Note `last_event_id`.

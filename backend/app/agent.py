@@ -20,7 +20,7 @@ class NoApiKey(Exception):
 def client() -> AsyncOpenAI:
     global _client
     if not settings.xai_api_key:
-        raise NoApiKey("XAI_API_KEY is not set. Run via: op run --env-file=.env.op -- uvicorn app.main:app (or set MOCK_LLM=1)")
+        raise NoApiKey("XAI_API_KEY is not set. Run from backend/: op run --environment x4hvze4kflto5e535y6q5wg7uu --env-file=.env.example -- uvicorn app.main:app --port 8000 (or set MOCK_LLM=1)")
     if _client is None:
         _client = AsyncOpenAI(api_key=settings.xai_api_key, base_url=settings.xai_base_url)
     return _client
