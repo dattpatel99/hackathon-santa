@@ -13,11 +13,11 @@ from .store import _db, _lock
 
 COURSES = ["starter", "main", "side", "dessert"]  # lowercase keys, same as the frontend data-course attributes
 DEFAULT_STATUS = "Waiting on the wish list"
-SEED_CHAT = "Tell me what you're wishing for. Drop the emails or names here, plus a time or a budget if you have them, and I'll sleigh the menu."
+SEED_CHAT = "Tell me what you're wishing for. Drop the emails or names here, plus a time if you have one, and I'll sleigh the menu."
 SEED_HQ = [  # same intro lines the frontend showed before a plan started
     ("communicator", "Once the guest list lands, I'll write a check-in for each person and bring the replies back."),
     ("chef", "No guest list yet. I'll draft the menu as soon as the replies arrive."),
-    ("shopper", "I'll build the cart when the ingredient list and the budget are ready."),
+    ("shopper", "I'll build the cart when the ingredient list is ready."),
 ]
 
 with _lock:

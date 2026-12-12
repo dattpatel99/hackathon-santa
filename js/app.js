@@ -24,11 +24,6 @@
     return "$" + Number(value).toFixed(2);
   }
 
-  function budgetLabel(value) {
-    var n = Number(value);
-    return Number.isInteger(n) ? "$" + n : money(n);
-  }
-
   function setStatus(text) {
     statusLine.textContent = text;
   }
@@ -98,19 +93,18 @@
     if (menu.is_empty) {
       title.textContent = "The menu is blank";
       when.textContent = "Tell Chef Santa the emails and each course will appear.";
-      guests.textContent = menu.title + " · " + menu.serve_time + " · " + budgetLabel(menu.budget) + " table";
+      guests.textContent = menu.title + " · " + menu.serve_time;
       foot.textContent = "The Chef has not plated anything yet.";
+      foot.hidden = false;
     } else {
       title.textContent = menu.title;
       when.textContent = complete ? "Served at " + menu.serve_time : "Courses appear as the replies come in.";
       guests.textContent = menu.guests.length
         ? menu.guests.join(" · ")
-        : menu.title + " · " + menu.serve_time + " · " + budgetLabel(menu.budget) + " table";
-      foot.textContent = menu.over_budget
-        ? money(menu.total) + " · " + money(-menu.remaining) + " over the " + money(menu.budget) + " table"
-        : money(menu.total) + " · " + money(menu.remaining) + " still in the " + money(menu.budget) + " table";
+        : menu.title + " · " + menu.serve_time;
+      foot.textContent = "";
+      foot.hidden = true;
     }
-    foot.hidden = false;
 
     menu.courses.forEach(function (course) {
       var slot = document.querySelector('.course-slot[data-course="' + course.course + '"]');

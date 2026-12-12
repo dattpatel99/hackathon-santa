@@ -111,7 +111,9 @@ def check_final(label: str, s: dict):
     got = [c["dish"] for c in s["courses"]]
     check(f"{label}: menu card shows the 4 courses", got == DISHES, " | ".join(got))
     foot = s["foot"]
-    check(f"{label}: footer shows $20.44, $64.56 left of $85.00", "$20.44" in foot and "$64.56" in foot and "$85.00" in foot, repr(foot))
+    guests = s["guests"]
+    check(f"{label}: menu does not show the budget", "$85" not in guests and "$64.56" not in foot and "still in" not in foot and "over the" not in foot and "table" not in guests, repr({"guests": guests, "foot": foot}))
+    check(f"{label}: menu guests line has no dollar amount", "$" not in guests, repr(guests))
     check(f"{label}: status pill reads 'Menu set for 2 guests'", s["status"] == "Menu set for 2 guests", repr(s["status"]))
 
 

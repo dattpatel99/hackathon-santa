@@ -115,10 +115,8 @@ async def run(did: str, user_text: str):
         dinners.set_course(did, course, cost=cost)
         await _pause(0.7)
     mm = dinners.menu(did)
-    over = mm["over_budget"]
-    dinners.post_hq(did, "shopper", f"The list lands at {money(mm['total'])}, which is over the {money(mm['budget'])} budget." if over
-                    else f"The list lands at {money(mm['total'])}. {money(mm['remaining'])} is still free.")
+    dinners.post_hq(did, "shopper", f"The cart lands at {money(mm['total'])}.")
     dinners.post_hq(did, "shopper", "Cart is ready. In mock mode the links are retailer search pages with example prices; real runs use product pages found by web search.")
     dishes = ", ".join(c["dish"] for c in mm["courses"])
-    await _stream_chat(did, f"The menu is up. {dishes}. " + ("Shopper says we are over budget." if over else f"Shopper kept it to {money(mm['total'])}."))
+    await _stream_chat(did, f"The menu is up. {dishes}. Shopper's cart comes to {money(mm['total'])}.")
     dinners.set_status(did, f"Menu set for {len(guests)} guests")
