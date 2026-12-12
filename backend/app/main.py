@@ -12,10 +12,9 @@ from .agent import run_events
 from .settings import settings
 from .tools import REGISTRY
 
-app = FastAPI(title="Dinner Elf Backend", version="0.3.0")
+app = FastAPI(title="Dinner Elf Backend", version="0.4.0")
 app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
                    allow_methods=["*"], allow_headers=["*"])
-_tasks: set = set()
 
 
 class NewMessage(BaseModel):
@@ -61,24 +60,13 @@ def get_dinner(did: str):
 
 @app.post("/dinners/{did}/messages", status_code=202)
 async def dinner_message(did: str, body: NewMessage, wait: bool = False):
-    """Send a chat message to Chef Santa. Returns 202 immediately; watch /events. ?wait=true blocks until the run is done (tests)."""
+    """Send a chat message to Chef Santa at any time. Returns 202 immediately; watch /events. If the team is mid-run the message is
+    queued for the orchestrator (queued=true) and Chef Santa answers right away. ?wait=true blocks until all background work is done (tests)."""
     if not dinners.exists(did):
         raise HTTPException(404, "dinner not found")
-    if runner.is_running(did):
-        raise HTTPException(409, "Chef Santa is still working on the previous message")
-    runner._running.add(did)  # claim the slot now so a second POST gets 409 even before the task starts
-    try:
-        msg = dinners.add_chat(did, "user", "You", body.content)
-        if wait:
-            await runner.run_turn(did, body.content)
-        else:
-            t = asyncio.create_task(runner.run_turn(did, body.content))
-            _tasks.add(t)
-            t.add_done_callback(_tasks.discard)
-    except Exception:
-        runner._running.discard(did)
-        raise
-    return {"dinner_id": did, "message": msg, "running": not wait}
+    msg = dinners.add_chat(did, "user", "You", body.content)
+    res = await runner.submit(did, body.content, wait=wait)
+    return {"dinner_id": did, "message": msg, "running": not wait, "queued": res["queued"]}
 
 
 @app.get("/dinners/{did}/events")

@@ -18,7 +18,7 @@
   var source = null;
   var liveBubble = null; // Chef Santa bubble that is filling in from chat.token events
   var seen = {}; // message ids already on screen (SSE can replay after a reconnect)
-  var busy = false;
+  var locked = true; // only while the dinner loads (or the backend is unreachable); never during a run
 
   function money(value) {
     return "$" + Number(value).toFixed(2);
@@ -41,11 +41,17 @@
     return item;
   }
 
-  function setBusy(active) {
-    busy = active;
+  function setLocked(active) {
+    locked = active;
     managerInput.disabled = active;
     managerForm.querySelector("button").disabled = active;
     if (!active) managerInput.focus();
+  }
+
+  // The team works in the background; the input stays open so the host can keep talking to Chef Santa.
+  function setWorking(active) {
+    document.body.classList.toggle("working", active);
+    managerInput.placeholder = active ? "Chef Santa is working. Keep chatting…" : "Emails, a time…";
   }
 
   function request(path, options) {
@@ -68,7 +74,7 @@
   function addChat(message) {
     if (seen[message.id]) return;
     seen[message.id] = true;
-    if (liveBubble && message.role === "assistant") {
+    if (liveBubble && message.role === "assistant" && !message.quick) {  // quick = mid-run reply, the streaming bubble keeps going
       liveBubble.remove();
       liveBubble = null;
     }
@@ -182,7 +188,8 @@
     renderMenu(state.menu);
     renderCart(state.cart);
     setStatus(state.status);
-    setBusy(Boolean(state.running));
+    setLocked(false);
+    setWorking(Boolean(state.running));
   }
 
   // ---- live events ----------------------------------------------------------------
@@ -210,9 +217,12 @@
     listen("error", function (data) {
       bubble(managerThread, "Chef Santa", "Something went wrong in the kitchen: " + data.error);
     });
+    listen("run.state", function (data) {
+      setWorking(Boolean(data.running));
+    });
     listen("done", function () {
       liveBubble = null;
-      setBusy(false);
+      setWorking(false);
     });
   }
 
@@ -239,26 +249,25 @@
       })
       .catch(function () {
         bubble(managerThread, "Chef Santa", "I can't reach the kitchen at " + API + ". Start the backend (see backend/README.md) and reload.");
-        setBusy(true);
+        setLocked(true);
       });
   }
 
   managerForm.addEventListener("submit", function (event) {
     event.preventDefault();
     var text = managerInput.value.trim();
-    if (!text || busy || !dinnerId) return;
+    if (!text || locked || !dinnerId) return;
     managerInput.value = "";
-    setBusy(true);
+    managerInput.focus();
     request("/dinners/" + dinnerId + "/messages", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content: text }),
     }).catch(function (error) {
       bubble(managerThread, "Chef Santa", "I could not send that: " + error.message);
-      setBusy(false);
     });
   });
 
-  setBusy(true); // locked until the dinner loads
+  setLocked(true); // locked until the dinner loads
   start();
 })();

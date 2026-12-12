@@ -160,8 +160,27 @@ def main() -> int:
 
             page.fill("#manager-input", "akshaj@gmail.com, datt@gmail.com")
             page.click("#manager-form button[type=submit]")
+            # --- mid-run: HQ is still working, the host keeps chatting and Chef Santa answers right away ---
+            page.wait_for_function("document.querySelectorAll('#crew-thread li').length > 3", timeout=20000)  # a bot has started posting
+            check("mid-run: chat input stays enabled while the team works",
+                  page.evaluate("!document.getElementById('manager-input').disabled && !document.querySelector('#manager-form button').disabled"))
+            page.fill("#manager-input", "How is it going?")
+            page.click("#manager-form button[type=submit]")
+            page.wait_for_function("[...document.querySelectorAll('#manager-thread li span')].some(s => s.textContent.startsWith('Still cooking'))", timeout=10000)
+            mid = snapshot(page)
+            page.screenshot(path=str(shots / "mid_run.png"), full_page=True)
+            check("mid-run: your message shows in the chat", any(c["who"] == "You" and c["text"] == "How is it going?" for c in mid["chat"]))
+            check("mid-run: Chef Santa replies right away", any(c["who"] == "Chef Santa" and (c["text"] or "").startswith("Still cooking") for c in mid["chat"]),
+                  repr([c["text"] for c in mid["chat"]][-2:]))
+            check("mid-run: HQ is still working (status not final yet)", mid["status"] != "Menu set for 2 guests", repr(mid["status"]))
+            page.fill("#manager-input", "make it vegetarian please")
+            page.click("#manager-form button[type=submit]")
+            page.wait_for_function("[...document.querySelectorAll('#manager-thread li span')].some(s => s.textContent.includes('passed that to the team'))", timeout=10000)
+            check("mid-run: second message also gets an immediate reply", True)
             page.wait_for_function("document.getElementById('status-line').textContent === 'Menu set for 2 guests'", timeout=60000)
-            page.wait_for_function("!document.getElementById('manager-input').disabled", timeout=10000)
+            page.wait_for_function("[...document.querySelectorAll('#crew-thread li span')].some(s => s.textContent.includes('make it vegetarian please'))", timeout=10000)
+            check("mid-run: the message reached the team (HQ note)", True)
+            page.wait_for_function("!document.body.classList.contains('working')", timeout=30000)  # run finished (the input itself never locks)
             time.sleep(0.5)
             after = snapshot(page)
             page.screenshot(path=str(shots / "after.png"), full_page=True)

@@ -81,11 +81,12 @@ def prune_tokens(did: str):
 
 
 # ---- chat / hq ---------------------------------------------------------------
-def add_chat(did: str, role: str, author: str, text: str) -> dict:
+def add_chat(did: str, role: str, author: str, text: str, quick: bool = False) -> dict:
+    """quick=True marks a mid-run Chef Santa reply (event only): the UI must not let it replace the live streaming bubble."""
     ts = time.time()
     n = _x("INSERT INTO chat (dinner_id,role,author,text,ts) VALUES (?,?,?,?,?)", (did, role, author, text, ts))
     m = {"id": f"m{n}", "role": role, "author": author, "text": text, "ts": iso(ts)}
-    emit(did, "chat.message", m)
+    emit(did, "chat.message", {**m, "quick": True} if quick else m)
     return m
 
 
@@ -246,6 +247,17 @@ def state(did: str) -> dict:
                for n, b, bd, t, ts in _q("SELECT n,bot,bot_display,text,ts FROM hq WHERE dinner_id=? ORDER BY n", (did,))],
         "last_event_id": last_event_id(did),
     }
+
+
+def summary(did: str) -> str:
+    """Plain-text snapshot of the dinner for a short model call (status questions, mid-run replies)."""
+    m, c = menu(did), cart_state(did)
+    lines = [f"Dinner state: status={status(did)!r}; title={m['title']!r}; serve time={m['serve_time']}; guests={', '.join(m['guests']) or 'none yet'}; budget=${m['budget']}.",
+             "Courses: " + "; ".join(f"{x['label']}={x['dish'] or 'not chosen yet'}" for x in m["courses"]) + ".",
+             f"Cart: {len(c['items'])} items, total ${c['total']:.2f}."]
+    hq = _q("SELECT bot_display,text FROM hq WHERE dinner_id=? ORDER BY n DESC LIMIT 6", (did,))[::-1]
+    lines.append("Recent team (HQ) updates: " + (" | ".join(f"{b}: {t}" for b, t in hq) or "none"))
+    return "\n".join(lines)
 
 
 # ---- LLM item history for Chef Santa ---------------------------------------------

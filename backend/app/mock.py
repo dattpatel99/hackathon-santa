@@ -80,7 +80,27 @@ async def _stream_chat(did: str, text: str):
     dinners.add_chat(did, "assistant", "Chef Santa", text)
 
 
-async def run(did: str, user_text: str):
+async def handle_notes(did: str, pendings):
+    """Mock stand-in for 'Chef Santa feeds a mid-run host message to the team': every note shows up in HQ, none is dropped."""
+    for p in pendings:
+        dinners.post_hq(did, "chef", f"Note from the host: “{p.text[:160]}”. I'll work it into the courses still to come.")
+
+
+async def _notes(did: str, drain):
+    if drain:
+        await handle_notes(did, await drain())
+
+
+def quick_reply(did: str, text: str) -> str:
+    """Scripted mid-run Chef Santa reply: status questions get the live status, anything else is acknowledged and passed on."""
+    done = sum(1 for c in dinners.menu(did)["courses"] if c["dish"])
+    st = dinners.status(did)
+    if re.search(r"\?|\b(status|progress|ready|done|how|where|what)\b", text, re.I):
+        return f"Still cooking: {st.lower()}. {done} of 4 courses are on the menu so far."
+    return "Got it. I've passed that to the team and they'll work it in as soon as the current step finishes."
+
+
+async def run(did: str, user_text: str, drain=None):
     b = re.search(BUDGET_RE, user_text, re.I)
     t = re.search(TIME_RE, user_text, re.I)
     if b or t:  # absorb details even when no guests are given yet
@@ -98,6 +118,7 @@ async def run(did: str, user_text: str):
     dinners.set_meta(did, guests=guests)
     await _stream_chat(did, f"Wish received. I'll have Communicator email {names}, then I'll sleigh the menu as the replies come in.")
     await _pause()
+    await _notes(did, drain)
     for g in guests:
         dinners.post_hq(did, "communicator", f"Email sent to {g} about the holiday dinner.")
         await _pause(0.5)
@@ -114,6 +135,8 @@ async def run(did: str, user_text: str):
             dinners.set_cart_item(did, course, item, qty, price, store, search_url(store, term), MOCK_NOTE)
         dinners.set_course(did, course, cost=cost)
         await _pause(0.7)
+        await _notes(did, drain)
+    await _notes(did, drain)
     mm = dinners.menu(did)
     dinners.post_hq(did, "shopper", f"The cart lands at {money(mm['total'])}.")
     dinners.post_hq(did, "shopper", "Cart is ready. In mock mode the links are retailer search pages with example prices; real runs use product pages found by web search.")

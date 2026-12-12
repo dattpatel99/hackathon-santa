@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import time
 from dataclasses import dataclass
+from html import unescape
 from typing import Any, Callable
 
 import httpx
@@ -156,62 +158,162 @@ def _real(value: str | None) -> bool:
 
 
 _gmail_cache: dict = {"token": None, "exp": 0.0}
+GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
+ENV_NAME = "the 1Password Environment x4hvze4kflto5e535y6q5wg7uu"
 
 
-async def _gmail_token() -> str:
+class GmailError(Exception):
+    """A Gmail/Google failure with everything the bot (and the HQ feed) needs to understand it."""
+
+    def __init__(self, hq: str, status: int | None = None, google_message: str | None = None, google_status: str | None = None):
+        super().__init__(hq)
+        self.hq, self.status, self.google_message, self.google_status = hq, status, google_message, google_status
+
+    def as_result(self) -> dict:
+        out = {"error": self.hq}
+        if self.status is not None:
+            out["http_status"] = self.status
+        if self.google_message:
+            out["google_message"] = self.google_message
+        if self.google_status:
+            out["google_status"] = self.google_status
+        return out
+
+
+def _google_error(r: httpx.Response) -> tuple[str | None, str | None]:
+    """(message, status) from Google's {"error": {"code", "message", "status"}} or OAuth's {"error", "error_description"} body."""
+    try:
+        e = r.json().get("error")
+    except Exception:  # noqa: BLE001
+        return (r.text[:300] or None), None
+    if isinstance(e, dict):
+        return e.get("message"), e.get("status")
+    if isinstance(e, str):
+        return (r.json().get("error_description") or e), e
+    return (r.text[:300] or None), None
+
+
+def _has_refresh_setup() -> bool:
+    s = settings
+    return _real(s.gmail_refresh_token) and _real(s.google_client_id) and _real(s.google_client_secret)
+
+
+async def _gmail_token(force_refresh: bool = False) -> str:
     """Access token: refresh-token flow if GMAIL_REFRESH_TOKEN + GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET are all real,
     else GMAIL_ACCESS_TOKEN. Placeholder (mock-...) values count as not configured."""
     s = settings
-    if _real(s.gmail_refresh_token) and _real(s.google_client_id) and _real(s.google_client_secret):
-        if _gmail_cache["token"] and _gmail_cache["exp"] > time.time() + 60:
+    if _has_refresh_setup():
+        if not force_refresh and _gmail_cache["token"] and _gmail_cache["exp"] > time.time() + 60:
             return _gmail_cache["token"]
         async with _client() as c:
             r = await c.post("https://oauth2.googleapis.com/token", data={
                 "grant_type": "refresh_token", "refresh_token": s.gmail_refresh_token,
                 "client_id": s.google_client_id, "client_secret": s.google_client_secret})
         if r.status_code != 200:
-            raise RuntimeError(f"Google token refresh failed: HTTP {r.status_code} {r.text[:200]}")
+            msg, gstatus = _google_error(r)
+            raise GmailError(f"Gmail refresh token rejected (HTTP {r.status_code}{', ' + gstatus if gstatus else ''}): re-run scripts/get_gmail_refresh_token.py and update GMAIL_REFRESH_TOKEN",
+                             r.status_code, msg, gstatus)
         d = r.json()
         _gmail_cache.update(token=d["access_token"], exp=time.time() + int(d.get("expires_in", 3600)))
         return d["access_token"]
     if _real(s.gmail_access_token):
         return s.gmail_access_token
     if any(v and v.strip().lower().startswith("mock-") for v in (s.gmail_refresh_token, s.google_client_id, s.google_client_secret, s.gmail_access_token)):
-        raise ToolNotConfigured("placeholder key: Gmail credentials still hold mock values; fill in GMAIL_REFRESH_TOKEN + GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET (or GMAIL_ACCESS_TOKEN) in the 1Password Environment x4hvze4kflto5e535y6q5wg7uu")
-    raise ToolNotConfigured("not configured: set GMAIL_REFRESH_TOKEN + GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET (or GMAIL_ACCESS_TOKEN) in the 1Password Environment x4hvze4kflto5e535y6q5wg7uu")
+        raise ToolNotConfigured(f"placeholder key: Gmail credentials still hold mock values; fill in GMAIL_REFRESH_TOKEN + GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET (or GMAIL_ACCESS_TOKEN) in {ENV_NAME}")
+    raise ToolNotConfigured(f"not configured: set GMAIL_REFRESH_TOKEN + GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET (or GMAIL_ACCESS_TOKEN) in {ENV_NAME}")
 
 
-def _body_text(payload: dict) -> str:
-    """First text/plain part of a Gmail message payload (base64url), else empty."""
+def _gmail_http_error(r: httpx.Response) -> GmailError:
+    msg, gstatus = _google_error(r)
+    code = r.status_code
+    if code == 401:
+        if _has_refresh_setup():
+            hq = "Gmail rejected the refreshed access token (HTTP 401). Check GOOGLE_CLIENT_ID/SECRET and GMAIL_REFRESH_TOKEN."
+        else:
+            hq = "Gmail access expired (HTTP 401). Add GMAIL_REFRESH_TOKEN to the 1Password Environment (python scripts/get_gmail_refresh_token.py) and restart the backend."
+    elif code == 403:
+        hq = "Gmail refused access (HTTP 403). Enable the Gmail API in Google Cloud and make sure the token has the gmail.readonly scope."
+    elif code == 429:
+        hq = "Gmail is rate limiting us (HTTP 429). Try again in a minute."
+    else:
+        hq = f"Gmail request failed (HTTP {code})."
+    return GmailError(hq, code, msg, gstatus)
+
+
+def _decode_b64url(data: str) -> str:
+    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
+
+
+def _html_to_text(html: str) -> str:
+    html = re.sub(r"(?is)<(script|style).*?</\1>", " ", html)
+    html = re.sub(r"(?i)<br\s*/?>|</p>|</div>", "\n", html)
+    return re.sub(r"[ \t]+", " ", unescape(re.sub(r"<[^>]+>", " ", html))).strip()
+
+
+def _find_part(payload: dict, mime: str) -> str:
     data = (payload.get("body") or {}).get("data")
-    if data and payload.get("mimeType", "").startswith("text/plain"):
-        return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
+    if data and (payload.get("mimeType") or "").lower().startswith(mime):
+        return _decode_b64url(data)
     for part in payload.get("parts") or []:
-        t = _body_text(part)
+        t = _find_part(part, mime)
         if t:
             return t
     return ""
 
 
-@tool("read_guest_replies", "Read-only: search the host's Gmail for guest replies (e.g. 'newer_than:7d subject:dinner') and return sender, subject, date and plain-text body of the newest matches.",
+def _body_text(payload: dict) -> str:
+    """Message body: first text/plain part (base64url), else the text/html part with tags stripped, else empty."""
+    return _find_part(payload, "text/plain") or _html_to_text(_find_part(payload, "text/html"))
+
+
+async def _gmail_get(c: httpx.AsyncClient, url: str, params: dict | None = None) -> httpx.Response:
+    """GET with the Bearer token. On a 401 with the refresh flow configured, refresh once and retry."""
+    token = await _gmail_token()
+    r = await c.get(url, params=params, headers={"Authorization": f"Bearer {token}"})
+    if r.status_code == 401 and _has_refresh_setup():
+        token = await _gmail_token(force_refresh=True)
+        r = await c.get(url, params=params, headers={"Authorization": f"Bearer {token}"})
+    return r
+
+
+def _tell_hq(ctx: dict, text: str):
+    if ctx.get("dinner_id"):
+        dinners.post_hq(ctx["dinner_id"], ctx.get("bot_id") or "communicator", text)
+        ctx["hq_posted"] = True
+
+
+@tool("read_guest_replies", "Read-only: search the host's Gmail for guest replies (e.g. 'newer_than:7d subject:dinner') and return sender, subject, date and plain-text body of the newest matches. On failure it returns {error, http_status, google_message}: tell the host in HQ, do not guess at replies.",
       {"type": "object", "properties": {"query": {"type": "string", "description": "Gmail search query"}, "max_results": {"type": "integer"}}, "required": ["query"]})
 async def read_guest_replies(ctx: dict, query: str, max_results: int = 5):
-    token = await _gmail_token()  # scope needed: gmail.readonly
-    headers = {"Authorization": f"Bearer {token}"}
-    base = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
-    out = []
-    async with _client() as c:
-        r = await c.get(base, params={"q": query, "maxResults": max(1, min(int(max_results), 10))}, headers=headers)
-        if r.status_code != 200:
-            return {"error": f"Gmail HTTP {r.status_code}: {r.text[:200]}"}
-        for m in r.json().get("messages", []):
-            g = await c.get(f"{base}/{m['id']}", params={"format": "full"}, headers=headers)
-            if g.status_code != 200:
-                continue
-            msg = g.json()
-            h = {x["name"].lower(): x["value"] for x in msg.get("payload", {}).get("headers", [])}
-            out.append({"id": msg["id"], "thread_id": msg.get("threadId"), "from": h.get("from"), "subject": h.get("subject"),
-                        "date": h.get("date"), "body": (_body_text(msg.get("payload", {})) or msg.get("snippet", ""))[:2000]})
+    out, failed = [], []
+    try:
+        async with _client() as c:  # scope needed: gmail.readonly
+            r = await _gmail_get(c, GMAIL_BASE, {"q": query, "maxResults": max(1, min(int(max_results), 10))})
+            if r.status_code != 200:
+                raise _gmail_http_error(r)
+            for m in r.json().get("messages", []):
+                g = await _gmail_get(c, f"{GMAIL_BASE}/{m['id']}", {"format": "full"})
+                if g.status_code != 200:
+                    failed.append({"id": m["id"], "http_status": g.status_code, "google_message": _google_error(g)[0]})
+                    continue
+                msg = g.json()
+                h = {x["name"].lower(): x["value"] for x in msg.get("payload", {}).get("headers", [])}
+                out.append({"id": msg["id"], "thread_id": msg.get("threadId"), "from": h.get("from"), "subject": h.get("subject"),
+                            "date": h.get("date"), "body": (_body_text(msg.get("payload", {})) or msg.get("snippet", ""))[:2000]})
+    except GmailError as e:
+        _tell_hq(ctx, e.hq)
+        return e.as_result()
+    except ToolNotConfigured as e:
+        _tell_hq(ctx, f"Gmail is not set up: {str(e)[:160]}")
+        raise
+    except httpx.HTTPError as e:
+        _tell_hq(ctx, f"Could not reach Gmail ({type(e).__name__}). Check the network and try again.")
+        return {"error": f"Gmail network error: {type(e).__name__}: {e}"}
+    if not out and not failed:
+        return {"messages": [], "note": f"No Gmail messages matched {query!r}."}
+    if failed:
+        _tell_hq(ctx, f"Gmail: {len(failed)} message(s) could not be read (HTTP {failed[0]['http_status']}).")
+        return {"messages": out, "failed": failed}
     return {"messages": out}
 
 
@@ -224,4 +326,9 @@ async def send_email(ctx: dict, to: str, subject: str, body: str):
         r = await c.post("https://api.sendgrid.com/v3/mail/send", headers={"Authorization": f"Bearer {key}"},
                          json={"personalizations": [{"to": [{"email": to}]}], "from": {"email": sender},
                                "subject": subject, "content": [{"type": "text/plain", "value": body}]})
+        if r.status_code >= 300:
+            msg = r.text[:300]
+            if ctx.get("dinner_id"):
+                _tell_hq(ctx, f"Email to {to} failed (SendGrid HTTP {r.status_code}). Check SENDGRID_API_KEY and that SENDGRID_FROM_EMAIL is a verified sender.")
+            return {"error": f"SendGrid HTTP {r.status_code}: {msg}", "status": r.status_code}
         return {"status": r.status_code}

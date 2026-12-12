@@ -26,6 +26,11 @@ def client() -> AsyncOpenAI:
     return _client
 
 
+async def _drain(ctx: dict) -> list[dict]:
+    fn = ctx.get("drain")
+    return list(await fn()) if fn else []
+
+
 async def run_events(bot_id: str, items: list[dict], ctx: dict | None = None) -> AsyncIterator[dict]:
     """Yields: token{text} | text{text} (assistant text of a round) | tool_call | tool_result | item{item} | error | done.
     New Responses-API input items are appended to items in place (and yielded as 'item')."""
@@ -52,6 +57,12 @@ async def run_events(bot_id: str, items: list[dict], ctx: dict | None = None) ->
                 yield {"type": "item", "item": it}
                 yield {"type": "text", "text": text}
             if not calls:
+                late = await _drain(ctx)  # a message that arrived during this last round must not be dropped
+                if late:
+                    for it in late:
+                        items.append(it)
+                        yield {"type": "item", "item": it}
+                    continue
                 yield {"type": "done"}
                 return
             for fc in calls:
@@ -69,6 +80,9 @@ async def run_events(bot_id: str, items: list[dict], ctx: dict | None = None) ->
                 it = {"type": "function_call_output", "call_id": fc.call_id, "output": result}
                 items.append(it)
                 yield {"type": "item", "item": it}
+            for it in await _drain(ctx):  # new host messages join the conversation between tool rounds
+                items.append(it)
+                yield {"type": "item", "item": it}
         yield {"type": "error", "error": "max tool rounds exceeded"}
     except Exception as e:  # noqa: BLE001
         yield {"type": "error", "error": f"{type(e).__name__}: {e}"}
@@ -78,7 +92,7 @@ async def run_bot_once(bot_id: str, question: str, ctx: dict) -> dict:
     """Stateless one-shot used by ask_bot. Returns {bot_id, answer} or {error}."""
     items = [{"role": "user", "content": question}]
     answer, err = "", None
-    sub = {**ctx, "depth": ctx.get("depth", 0) + 1, "hq_posted": False}
+    sub = {**ctx, "depth": ctx.get("depth", 0) + 1, "hq_posted": False, "drain": None}  # only Chef Santa reads the host inbox
     async for ev in run_events(bot_id, items, sub):
         if ev["type"] == "text":
             answer = ev["text"]

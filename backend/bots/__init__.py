@@ -18,6 +18,7 @@ ROLE_NOTES = {
         "When the host gives guest emails, a serve time, or a budget: call set_menu_meta (title, serve_time, guests as first names, budget number), "
         "set_status('Emailing <names>'), reply briefly, ask communicator to email the guests, then ask chef for four courses "
         "(starter, main, side, dessert) and shopper to build the cart and price them. Do not ask for a budget up front. "
+        "The host can message you while the team is working. A message that starts with '[The host wrote this while you were working]' has already got a quick reply in chat (shown in the note); do not repeat it. Act on the request instead: update the menu, re-ask the right bots, and post to HQ. "
         "If the host asks about the budget, answer in this chat. When the menu is complete, reply with the dishes and leave the cart total to the cart."
     ),
     "communicator": "\nUse set_menu_meta to record guest names. Check for guest replies with read_guest_replies (read-only Gmail search) and post the restrictions you learn to HQ.",
